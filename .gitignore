@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.pi-subagents/
+coverage/
+*.log
+*.tgz
+.env
+.env.*
+reboot-snapshot-20260826/

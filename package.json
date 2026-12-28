@@ -1,0 +1,118 @@
+{
+  "name": "pi-coffee-mishu",
+  "version": "0.5.0-r1.1",
+  "type": "module",
+  "description": "Opt-in PI Coffee secretary for coordinating existing conversations",
+  "license": "MIT",
+  "keywords": [
+    "pi-package",
+    "pi-coffee",
+    "mishu"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "exports": {
+    ".": "./src/coffee.ts",
+    "./plugin": "./src/plugin.ts",
+    "./legacy": "./src/index.ts",
+    "./package.json": "./package.json",
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "import": "./dist/core.js"
+    },
+    "./host-policy": {
+      "types": "./src/host-policy.d.mts",
+      "import": "./src/host-policy.mjs"
+    }
+  },
+  "pi": {
+    "extensions": [
+      "./src/coffee.ts"
+    ]
+  },
+  "files": [
+    "src",
+    "dist/core.js",
+    "dist/core.d.ts",
+    "dist/handoff.js",
+    "dist/handoff.d.ts",
+    "dist/assignment-goal.js",
+    "dist/assignment-goal.d.ts",
+    "dist/roster-add.js",
+    "dist/roster-add.d.ts",
+    "dist/task-memory.js",
+    "dist/task-memory.d.ts",
+    "dist/wechat-window.js",
+    "dist/wechat-window.d.ts",
+    "dist/watchdog.js",
+    "dist/watchdog.d.ts",
+    "dist/watch-conditions.js",
+    "dist/watch-conditions.d.ts",
+    "dist/intervention.js",
+    "dist/intervention.d.ts",
+    "dist/expression.js",
+    "dist/expression.d.ts",
+    "dist/inquiry.js",
+    "dist/inquiry.d.ts",
+    "dist/survey.js",
+    "dist/survey.d.ts",
+    "dist/progress-context.js",
+    "dist/progress-context.d.ts",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "docs/integration.md",
+    "docs/legacy-herdr-readme.md",
+    "docs/source-ownership.md",
+    "docs/coffee-secretary-spec.md",
+    "docs/secretary-experience.md",
+    "docs/research/deepseek-bot-mishu-20261011.md"
+  ],
+  "scripts": {
+    "build:core": "tsc -p tsconfig.core.json",
+    "prepack": "npm run build:core",
+    "pretest": "npm run build:core",
+    "test": "node --experimental-strip-types --test --test-concurrency=1 test/*.test.ts",
+    "pretypecheck": "npm run build:core",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test",
+    "pack:check": "npm pack --dry-run --json"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "1.6.0",
+    "@earendil-works/pi-coding-agent": "1.6.0",
+    "pi-coffee-harness": "0.3.5",
+    "typebox": "^1.3.27"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.6.0",
+    "@earendil-works/pi-coding-agent": "1.6.0",
+    "@types/node": "^22.10.0",
+    "pi-coffee-harness": "file:../artifacts/pi-coffee-harness-0.3.5.tgz",
+    "typebox": "1.3.27",
+    "typescript": "^5.7.0"
+  },
+  "overrides": {
+    "@earendil-works/pi-coding-agent@1.6.0": {
+      "cross-spawn": "7.1.1",
+      "minimatch": "11.0.10",
+      "semver": "7.8.6"
+    },
+    "undici": "8.12.4"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "pi-coffee-harness": {
+      "optional": true
+    },
+    "typebox": {
+      "optional": true
+    }
+  }
+}
