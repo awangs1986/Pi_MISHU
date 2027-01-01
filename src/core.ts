@@ -1,3 +1,4 @@
+export {transcript, activityTimeline, receiptHandoff, changeKind, canKeepFinished} from "./orca-projection.ts";
 // Portable rules. The host supplies the authenticated directory and current roster.
 export { handoffPrompt, inquirySupplement } from "./handoff.ts";
 import { progressLabelGroups, progressLabels } from "./inquiry.ts";
