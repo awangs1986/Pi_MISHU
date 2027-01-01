@@ -1,3 +1,4 @@
+import { transcript, type VisibleLine } from "./orca-projection.ts";
 import { progressNotice } from "./inquiry.ts";
 import { interventionNotice } from "./intervention.ts";
 type Response = Record<string, unknown>;
@@ -20,15 +21,15 @@ export function projectFacts(data: Response, revision: number, id: string): stri
     || data.target.id !== id || !Array.isArray(data.entries)) return;
   const notice = progressNotice(data.gap, data.contact);
   if (!data.entries.length && !notice) return;
-  const entries = [];
-  let truncated = data.truncated === true || data.entries.length > 6;
-  for (const entry of data.entries.slice(-6)) {
+  const source:VisibleLine[]=[];
+  for (const entry of data.entries.slice(-128)) {
     if (!object(entry) || (entry.role !== "user" && entry.role !== "assistant")
       || typeof entry.text !== "string" || typeof entry.at !== "string") return;
-    truncated ||= entry.truncated === true || entry.text.length > 1600;
-    entries.push({ role: entry.role, at: entry.at.slice(0, 40), text: entry.text.slice(0, 1600) });
+    source.push({role:entry.role,at:entry.at,text:entry.text,truncated:entry.truncated===true,
+      ...(typeof entry.id==="string"?{id:entry.id}:{})});
   }
-  return JSON.stringify({ id, title: data.target.title.slice(0, 200), entries, truncated, notice });
+  const {entries,truncated}=transcript(source,{budget:6*1602,per:1602,limit:6});
+  return JSON.stringify({id,title:data.target.title.slice(0,200),entries,truncated:truncated||data.truncated===true||data.entries.length>128,notice});
 }
 
 export function dispatchClarification(text: string): string {

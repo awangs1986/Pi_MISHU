@@ -1,6 +1,6 @@
 {
   "name": "pi-coffee-mishu",
-  "version": "0.5.0-r2.0.0",
+  "version": "0.5.0-r2.1.0",
   "type": "module",
   "description": "Opt-in PI Coffee secretary for coordinating existing conversations",
   "license": "MIT",
@@ -67,7 +67,13 @@
     "docs/source-ownership.md",
     "docs/coffee-secretary-spec.md",
     "docs/secretary-experience.md",
-    "docs/research/deepseek-bot-mishu-20261011.md"
+    "docs/research/deepseek-bot-mishu-20261011.md",
+    "dist/orca-projection.js",
+    "dist/orca-projection.d.ts",
+    "dist/orca-image.js",
+    "dist/orca-image.d.ts",
+    "licenses/Orca-MIT.txt",
+    "docs/orca-projections.md"
   ],
   "scripts": {
     "build:core": "tsc -p tsconfig.core.json",

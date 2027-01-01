@@ -1,0 +1,66 @@
+diff --git a/public/mishu-activity.js b/public/mishu-activity.js
+index 9742a17..220bb16 100644
+--- a/public/mishu-activity.js
++++ b/public/mishu-activity.js
+@@ -25,6 +25,13 @@ export function initMishuActivity({button,context,request,toast}) {
+     const receipt=el('section','mishu-activity-event');receipt.append(el('strong',null,'派工收据'),el('p',null,`登记于 ${date(item.createdAt)} · ${item.engine||'引擎未知'}`));
+     const tech=el('details','mishu-activity-technical');tech.append(el('summary',null,'技术详情'),el('p',null,`目标：${item.targetId}；原生运行：${item.nativeRunId||'未知'}`));receipt.append(tech);
+     details.append(summary,receipt);card.append(heading,work,status,details);body.append(card);
++    if(Array.isArray(item.steps)&&item.steps.length){
++     if(item.earlier)details.append(el('small',null,'仅显示最近 24 次变化'));
++     const lines=el('ol','mishu-activity-steps');
++     const words={reserved:'已登记',queued:'排队中',held:'等待核实',delivering:'投递待核实',accepted:'原生已接收',running:'原生运行中',settled:'执行轮次结束（结果未核实）',refused:'未接纳',uncertain:'待核实',cancelled:'已取消'};
++     for(const step of item.steps)lines.append(el('li',null,date(step.at)+' · '+(words[step.state]||'状态未知')));
++     details.append(lines);
++    }else{details.append(el('small',null,'没有记录到中间步骤'));} // legacy: never invent transitions
+     if(item.engine==='pi'){
+      const read=el('button','mishu-activity-read','读取原生运行证据'),output=el('div','mishu-activity-evidence');details.append(read,output);
+      read.onclick=async()=>{read.disabled=true;output.textContent='正在只读查询…';try{
+diff --git a/src/host/mishu-assignment.ts b/src/host/mishu-assignment.ts
+index e449d68..cf674c6 100644
+--- a/src/host/mishu-assignment.ts
++++ b/src/host/mishu-assignment.ts
+@@ -86,6 +86,25 @@ export class MishuAssignments {
+         CREATE TABLE IF NOT EXISTS assignment_goals (
+           id TEXT PRIMARY KEY REFERENCES assignments(id), title TEXT NOT NULL, mode TEXT
+         );
++        -- Host is the only writer. Triggers run in the originating SQLite statement's
++        -- transaction, including restart recovery and scope revocation; rollback removes both.
++        -- No new scheduler, copied prompt/report, or backfilled historical timestamps.
++        CREATE TABLE IF NOT EXISTS assignment_steps (
++          seq INTEGER PRIMARY KEY, assignmentId TEXT NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
++          at TEXT NOT NULL, state TEXT NOT NULL, verifiedRun INTEGER NOT NULL
++        );
++        CREATE INDEX IF NOT EXISTS assignment_steps_recent ON assignment_steps(assignmentId,seq DESC);
++        CREATE TRIGGER IF NOT EXISTS mishu_assignment_began AFTER INSERT ON assignments BEGIN
++          INSERT INTO assignment_steps(assignmentId,at,state,verifiedRun)
++          VALUES(NEW.id,NEW.createdAt,NEW.state,NEW.nativeRunId IS NOT NULL);
++        END;
++        CREATE TRIGGER IF NOT EXISTS mishu_assignment_moved AFTER UPDATE OF state,nativeRunId ON assignments
++        WHEN OLD.state IS NOT NEW.state OR OLD.nativeRunId IS NOT NEW.nativeRunId BEGIN
++          INSERT INTO assignment_steps(assignmentId,at,state,verifiedRun)
++          VALUES(NEW.id,strftime('%Y-%m-%dT%H:%M:%fZ','now'),NEW.state,NEW.nativeRunId IS NOT NULL);
++          DELETE FROM assignment_steps WHERE assignmentId=NEW.id AND seq<=(
++            SELECT seq FROM assignment_steps WHERE assignmentId=NEW.id ORDER BY seq DESC LIMIT 1 OFFSET 128);
++        END;
+         -- Host queue recovery never auto-sends. No in-memory execution lease
+         -- survives restart. Inspect accepted activity separately below.
+         UPDATE assignments SET state=CASE WHEN state IN ('reserved','queued') THEN 'held' ELSE 'uncertain' END
+@@ -110,7 +129,16 @@ export class MishuAssignments {
+         AND json_array(targetId,targetBinding,membershipEpoch) IN (SELECT value FROM json_each(?))
+       ORDER BY rowid DESC LIMIT 50`)
+       .all(state.source.id,state.source.binding,state.revision,JSON.stringify(state.targets.map(target => JSON.stringify([target.id,target.binding,target.epoch]))));
+-    return rows.map(({id,targetId,work,state,createdAt,engine,nativeRunId}) => ({id,targetId,work:String(work).slice(0,200),state,createdAt,engine,nativeRunId,result:'unknown'}));
++    // Read only through the authorized receipt IDs above, inside this synchronous read.
++    // Browsing an old DB must not acquire a writer fence or run lazy recovery.
++    const steps = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='assignment_steps'").get()
++      ? db.prepare("SELECT seq,at,state,verifiedRun FROM assignment_steps WHERE assignmentId=? ORDER BY seq DESC LIMIT 25") : undefined;
++    return rows.map(({id,targetId,work,state,createdAt,engine,nativeRunId}) => {
++      const page=steps?.all(id)??[];
++      return {id,targetId,work:String(work).slice(0,200),state,createdAt,engine,nativeRunId,result:'unknown',
++        earlier:page.length>24,steps:page.slice(0,24).reverse().map(s=>({seq:Number(s.seq),at:String(s.at),
++          state:['accepted','running','settled'].includes(String(s.state))&&!s.verifiedRun?'uncertain':String(s.state)}))};
++    });
+   }
+ 
+   admittedPlan(targetId:string, id:string) {
