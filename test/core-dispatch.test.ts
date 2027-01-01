@@ -131,3 +131,41 @@ test("a second instruction cannot ride inside an assignment, even when its recip
     assert.deepEqual(resolveAssignment(selected,"派工给海港："+work),{action:"dispatch",id:"a",work});
   }
 });
+
+test("receipt notices require native confirmation before claiming receipt or execution", async () => {
+  const {assignmentNotice} = await import("pi-coffee-mishu/core");
+  for (const state of ["accepted", "running", "settled"]) {
+    const notice = assignmentNotice({schemaVersion:1, revision:1, id:"a", state, nativeConfirmed:false}, 1, "a");
+    assert.match(notice, /待核实/u);
+    assert.doesNotMatch(notice, /已接收|已开始|已结束/u);
+  }
+});
+
+test("a single explicit static review retains the commit and all original restrictions", async () => {
+  const {resolveAssignment} = await import("pi-coffee-mishu/core");
+  const target = {id:"backup", title:"备份插件项目 Agent"};
+  const work = "审查提交 1234abc；只看代码、不跑测试、不上线，做完告诉我。";
+  const question = "让已选的备份插件项目 Agent " + work;
+  assert.deepEqual(resolveAssignment([target], question), {action:"dispatch", id:"backup", work:"审查提交 1234abc；只看代码、不跑测试、不上线", goal:true});
+  assert.equal(resolveAssignment([target,{id:"other",title:target.title}], question), undefined);
+  assert.equal(resolveAssignment([target], "让已选的备份插件项目 Agent 审查指定提交；只看代码、不跑测试、不上线，做完告诉我。"), undefined);
+  assert.equal(resolveAssignment([target], "不要让已选的备份插件项目 Agent " + work), undefined);
+  assert.equal(resolveAssignment([target], question + " 派工给别的：上线"), undefined);
+});
+
+test("natural review rejects competing selected-prefixed titles and embedded second reviews", async () => {
+  const {resolveAssignment} = await import("pi-coffee-mishu/core");
+  const rows = [{id:"a",title:"备份"},{id:"b",title:"已选的备份"}];
+  assert.equal(resolveAssignment(rows,"让已选的备份审查提交 1234abc；只看代码。"), undefined);
+});
+
+test("natural review rejects a second embedded review", async () => {
+  const {resolveAssignment} = await import("pi-coffee-mishu/core");
+  assert.equal(resolveAssignment([{id:"a",title:"备份"}],"让备份审查提交 1234abc；让其他审查提交 2345abc。"), undefined);
+});
+
+test("report after review creates a supervised goal without discarding restrictions", async () => {
+  const {resolveAssignment} = await import("pi-coffee-mishu/core");
+  assert.deepEqual(resolveAssignment([{id:"a",title:"备份"}],"让备份审查提交 1234abc；只看代码、不跑测试、不上线，做完告诉我。"),
+    {action:"dispatch",id:"a",work:"审查提交 1234abc；只看代码、不跑测试、不上线",goal:true});
+});

@@ -129,7 +129,7 @@ export function resolveAssignment(targets: readonly TargetIdentity[], question: 
     || /^(?:请问|为什么|为何|怎么|是否|能否|可否|可不可以|能不能|有没有)/u.test(work)
     // Check every supported instruction form before forwarding the body.
     // The second recipient may be absent from this caller's directory.
-    || /(?:派工给|派发给|交给).+?[：:]|(?:让|授权).+?执行\s*[：:]/u.test(work)
+    || /(?:派工给|派发给|交给).+?[：:]|(?:让|授权).+?执行\s*[：:]|(?:^|[，,；;。.!！])\s*(?:请)?让.+?审(?:查|核|阅)?(?:提交|指定提交)\s*[0-9a-f]{7,40}(?=$|[\s，,。；;！!])/iu.test(work)
     || /^(?:进度|进展|状态|何时完成)|^(?:完成|结束|停下)(?:以)?后(?:请)?(?:通知|告诉|汇报)/u.test(work)) return;
   return { action: "dispatch" as const, id, work, ...(scope?.goal && {goal:true as const}) };
 }

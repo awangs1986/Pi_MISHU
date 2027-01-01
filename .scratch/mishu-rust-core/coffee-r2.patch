@@ -1,0 +1,920 @@
+diff --git a/docs/deployment/mishu-initial-pin.md b/docs/deployment/mishu-initial-pin.md
+new file mode 100644
+index 0000000..a5cd85e
+--- /dev/null
++++ b/docs/deployment/mishu-initial-pin.md
+@@ -0,0 +1,21 @@
++# MISHU installer-pinned initial package
++
++The Host installer may set all three service-process variables before startup:
++`PI_COFFEE_MISHU_ROOT` (absolute canonical extracted-package directory),
++`PI_COFFEE_MISHU_VERSION` (the exact package version), and
++`PI_COFFEE_MISHU_DIGEST` (lowercase SHA-256 tree digest using
++`treeDigest` from `src/host/restore-files.ts`). The installer obtains the
++expected digest independently and controls the package directory. It must
++keep that directory immutable and inaccessible to untrusted writers for the
++lifetime of the Host: startup verification is not a filesystem write lock.
++Links and nonregular objects inside the tree are rejected. The Host checks the
++complete tree before loading and checks it again afterward, then validates the
++existing package and API contract. The old in-process core switch controller
++is unavailable while this initial pin is configured.
++
++If any of the three variables is present, all three must be valid; an invalid
++candidate disables MISHU and never falls back silently. Enablement and
++emergency checks remain in force. Removing all three variables and restarting
++restores the existing installed-package path and its existing controller.
++These service variables are not supplied by browser, model, or ordinary user
++requests. A pin does not grant package publishing, deployment, or task access.
+diff --git a/public/app.css b/public/app.css
+index 638fc75..0dc6449 100644
+--- a/public/app.css
++++ b/public/app.css
+@@ -1313,3 +1313,23 @@ a.file-chip:hover { border-color: var(--border-strong); background: var(--bg-sub
+ .service-health small, .service-health p { color: var(--text-2); font-size: 12px; grid-column: 1/-1; margin-top: 4px; line-height: 1.55; }
+ .service-health [data-state="healthy"] span { color: var(--ok); }
+ .service-health :is([data-state="warning"],[data-state="stale"],[data-state="unreachable"]) span { color: var(--warn); }
++
++/* Read-only MISHU assignment receipts and correlated native evidence. */
++.mishu-activity-dialog { width:min(680px, calc(100vw - 32px)); max-height:85dvh; overflow:auto; box-sizing:border-box; padding:24px; border:1px solid var(--border); border-radius:16px; background:var(--bg); color:var(--text); box-shadow:var(--shadow-soft); font:inherit; }
++.mishu-activity-dialog::backdrop { background:rgb(0 0 0 / .38); }
++.mishu-activity-dialog h2 { margin:0 0 8px; font-size:20px; }
++.mishu-activity-intro { color:var(--text-2); margin:0 0 18px; }
++.mishu-activity-card { border:1px solid var(--border); border-radius:var(--radius); padding:16px; margin:12px 0; background:var(--bg); }
++.mishu-activity-card h3 { margin:0 0 8px; font-size:16px; }
++.mishu-activity-work { margin:0 0 10px; overflow-wrap:anywhere; }
++.mishu-activity-status { display:inline-block; margin:0 0 12px; padding:3px 9px; border-radius:999px; background:var(--bg-subtle); color:var(--text-2); font-size:12px; }
++.mishu-activity-dialog summary { cursor:pointer; color:var(--text-2); }
++.mishu-activity-event { margin:12px 0 12px 4px; padding:0 0 0 14px; border-left:2px solid var(--border-strong); }
++.mishu-activity-event p { margin:6px 0; color:var(--text-2); overflow-wrap:anywhere; white-space:pre-wrap; }
++.mishu-activity-technical { margin-top:8px; font-size:12px; }
++.mishu-activity-technical p { font-family:var(--mono); overflow-wrap:anywhere; }
++.mishu-activity-dialog button { border:1px solid var(--border-strong); border-radius:8px; padding:7px 12px; background:var(--bg); color:var(--text); cursor:pointer; font:inherit; }
++.mishu-activity-dialog button:hover { background:var(--hover); }
++.mishu-activity-dialog button:disabled { opacity:.6; cursor:default; }
++.mishu-activity-close { margin-top:8px; }
++@media (max-width: 480px) { .mishu-activity-dialog { width:calc(100vw - 20px); max-height:90dvh; padding:18px; } }
+diff --git a/public/app.js b/public/app.js
+index 9f7ea20..685c401 100644
+--- a/public/app.js
++++ b/public/app.js
+@@ -25,6 +25,7 @@ import {isProcessEvent,isTranscriptEvent} from './display-events.js';
+ import {createSocketHeartbeat} from './socket-heartbeat.js';
+ import {CompletionReads,completionKey} from './completion-reads.js';
+ import {initMishuEvidence} from './mishu-evidence.js';
++import {initMishuActivity} from './mishu-activity.js';
+ import {initMishuUsage} from './mishu-usage.js';
+ import {initMishuMemory} from './mishu-memory.js';
+ import {initMishuCommands} from './mishu-commands.js';
+@@ -348,7 +349,7 @@ function showRecentThread(id){
+ }
+ 
+ const nativeItems=new Map();let nativeCursor=0;let pendingDelivery=null;let pendingPromptRequestId=null;let admittedPrompt=null;let mishuChangingId=null;let mishuControls=null;let mishuCommands=null;let mishuMemory=null;let mishuEvidence=null;let mishuUsage=null;let mishuCollaboration=null;
+-function closeMishuPanels(){closeMishuWechat();mishuRoster.close();mishuMemory?.close();mishuEvidence?.close();mishuUsage?.close();mishuCollaboration?.close();}
++function closeMishuPanels(){closeMishuWechat();mishuRoster.close();mishuMemory?.close();mishuEvidence?.close();mishuUsage?.close();mishuCollaboration?.close();mishuActivity?.close();}
+ // Unacknowledged requests stay in this tab, scoped to their owner and task.
+ // Never infer acceptance from matching history text or resend automatically.
+ const promptOutbox=new Map();
+@@ -557,12 +558,15 @@ function abandonRenames(){if(pendingRenames.size){pendingRenames.clear();toast("
+ const queuedRequests = new Set(); // A rejected queued input does not end the active run.
+ let mishuEnabled = false;
+ let mishuRosterEnabled = false;
++let mishuActivityEnabled = false;
++let mishuActivity;
+ let mishuSecretaryId, mishuBrainToken, mishuRevision = -1, mishuSelectedIds = new Set(), mishuWatchedIds = new Set();
+ const isSecretary = () => Boolean(activeId && mishuRosterEnabled && mishuSecretaryId === activeId);
+ const canSwitchBrain = () => Boolean(isSecretary() && mishuBrainToken && opened && !streaming && !compacting &&
+   !takeoverBusy() && !pendingDelivery && !modelControlsLocked());
+ function setMishuSecretary(snapshot) {
+   if (snapshot && snapshot.revision < mishuRevision) return;
++  if ((snapshot?.revision ?? -1) !== mishuRevision) mishuActivity?.close();
+   mishuRevision = snapshot?.revision ?? -1;
+   mishuSecretaryId = snapshot?.secretaryId;
+   mishuBrainToken = snapshot?.brainToken;
+@@ -607,6 +611,7 @@ const engineDirectory = createEngineDirectory({
+       const previouslyEnabled = mishuEnabled, previousRoster = mishuRosterEnabled;
+       mishuEnabled = metadata?.mishuEnabled === true && [undefined,1].includes(metadata.mishuRosterVersion);
+       mishuRosterEnabled = mishuEnabled && metadata.mishuRosterVersion === 1;
++      mishuActivityEnabled = mishuRosterEnabled && metadata?.mishuActivityVersion===1;
+       $('.mishu-menu-wrap').classList.toggle('hidden', !mishuEnabled);
+       $('#mishu-menu-btn').setAttribute('aria-haspopup', mishuRosterEnabled ? 'dialog' : 'menu');
+       $('#mishu-menu-btn').setAttribute('aria-controls', mishuRosterEnabled ? 'mishu-roster' : 'mishu-submenu');
+@@ -1928,6 +1933,7 @@ async function deleteSession(session) {
+ }
+ 
+ function renderHeader() {
++  const activityButton=$('#mishu-activity');if(activityButton)activityButton.hidden=!(mishuActivityEnabled && isSecretary());
+   const session = sessions.find((s) => s.id === activeId);
+   const title = activeId ? sessionTitle(session || {id:activeId}) : '新对话';
+   ui.title.textContent=title;
+@@ -4682,6 +4688,10 @@ const mishuRoster=initMishuRoster({
+     void loadWorkspace();
+   }
+ });
++const mishuActivityButton=document.createElement('button');mishuActivityButton.type='button';mishuActivityButton.className='brand-menu-item';mishuActivityButton.textContent='MISHU 委托进度';mishuActivityButton.id='mishu-activity';mishuActivityButton.hidden=true;
++$('.mishu-menu-wrap').append(mishuActivityButton);
++mishuActivity=initMishuActivity({button:mishuActivityButton,context:()=>isSecretary()?{id:activeId,user:currentUser,epoch:`${taskSelectionEpoch}:${mishuRevision}`}:null,request:mishuRequest,toast});
++mishuActivityButton.addEventListener('click',()=>{closeBrandMenu();closeSidebarOnMobile();});
+ const mishuCollaborationButton=document.createElement('button');mishuCollaborationButton.type='button';mishuCollaborationButton.className='brand-menu-item';mishuCollaborationButton.textContent='MISHU 协作与待决定事项';mishuCollaborationButton.id='mishu-collaboration';$('#mishu-toggle')?.after(mishuCollaborationButton);
+ mishuCollaborationButton.addEventListener('click',()=>{closeBrandMenu();closeSidebarOnMobile();});
+ mishuCollaboration=initMishuCollaboration({button:mishuCollaborationButton,context:()=>({...currentTask(),user:currentUser,epoch:taskSelectionEpoch}),request:mishuRequest,dialogs,toast});
+diff --git a/public/mishu-activity.js b/public/mishu-activity.js
+new file mode 100644
+index 0000000..9742a17
+--- /dev/null
++++ b/public/mishu-activity.js
+@@ -0,0 +1,43 @@
++/** Read-only display of Host-authorized assignment receipts. */
++export function initMishuActivity({button,context,request,toast}) {
++ let dialog,sequence=0;
++ const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
++ const date=value=>{const d=new Date(value);return Number.isNaN(d.getTime())?'时间未知':new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'short'}).format(d);};
++ function close(){sequence++;dialog?.remove();dialog=null;}
++ async function open(){
++  close();const source=context();if(!source?.id)return toast('请先打开秘书对话');
++  const ticket=++sequence,modal=el('dialog','mishu-activity-dialog');dialog=modal;
++  const current=()=>{const now=context();return ticket===sequence&&now?.id===source.id&&now?.user===source.user&&now?.epoch===source.epoch;};
++  const title=el('h2',null,'MISHU 委托进度'),body=el('div','mishu-activity-body','正在读取…'),done=el('button','mishu-activity-close','关闭');
++  body.setAttribute('aria-live','polite');done.onclick=close;
++  modal.append(title,body,done);modal.addEventListener('cancel',e=>{e.preventDefault();close();});document.body.append(modal);modal.showModal();
++  try {
++   const data=await request({action:'activity',version:1,id:source.id});
++   if(ticket!==sequence)return;if(!current())return close();
++   body.replaceChildren();if(!data.items?.length)body.textContent='当前没有可查看的委托。';
++   else body.append(el('p','mishu-activity-intro','最近 50 条已授权的委托。执行轮次结束不代表业务完成。'));
++   for(const [index,item] of (data.items||[]).entries()){
++    const card=el('article','mishu-activity-card'),heading=el('h3',null,`委托 · ${item.targetTitle||'未命名对话'}`),status=el('p','mishu-activity-status');
++    const work=el('p','mishu-activity-work',String(item.work||'工作内容未知').slice(0,200));
++    let state=item.state;if(['accepted','running','settled'].includes(state)&&!item.nativeRunId)state='uncertain';
++    status.textContent=`${({reserved:'已登记',queued:'排队中',held:'等待核实',delivering:'投递待核实',running:'原生运行中',accepted:'已获原生接收',refused:'未接纳',uncertain:'状态待核实',cancelled:'已取消',settled:'执行轮次已结束'})[state]||'状态待核实'} · 结果未知`;
++    const details=el('details','mishu-activity-timeline'),summary=el('summary',null,index<3?'查看来源和记录':'展开较早记录');
++    const receipt=el('section','mishu-activity-event');receipt.append(el('strong',null,'派工收据'),el('p',null,`登记于 ${date(item.createdAt)} · ${item.engine||'引擎未知'}`));
++    const tech=el('details','mishu-activity-technical');tech.append(el('summary',null,'技术详情'),el('p',null,`目标：${item.targetId}；原生运行：${item.nativeRunId||'未知'}`));receipt.append(tech);
++    details.append(summary,receipt);card.append(heading,work,status,details);body.append(card);
++    if(item.engine==='pi'){
++     const read=el('button','mishu-activity-read','读取原生运行证据'),output=el('div','mishu-activity-evidence');details.append(read,output);
++     read.onclick=async()=>{read.disabled=true;output.textContent='正在只读查询…';try{
++      const result=await request({action:'activityEvidence',version:1,id:source.id,assignmentId:item.id});
++      if(!current())return;output.replaceChildren();const label=({'running':'运行中','reply-available':'已有回信',incomplete:'未完成',uncertain:'待核实'})[result.state]||'未知';
++      if(result.state==='reply-available')status.textContent='已有回信 · 结果待核实';
++      const event=el('section','mishu-activity-event');event.append(el('strong',null,result.entries?.length?'执行方回信':'原生运行证据'),el('p',null,`原生运行：${label}；证据时间未知，业务结果仍需核实。`));
++      for(const entry of (result.entries||[]).filter(entry=>entry.text)){const report=el('details','mishu-activity-report');report.append(el('summary',null,'查看回信'),el('p',null,`${entry.text}${entry.truncated?'（已截断）':''}`));const info=el('details','mishu-activity-technical');info.append(el('summary',null,'技术详情'),el('p',null,`来源 ${entry.id} / ${entry.revision}`));report.append(info);event.append(report);}
++      output.append(event);
++     }catch(error){if(current()){output.textContent=error.message||'证据暂不可用';read.disabled=false;}}};
++    }
++   }
++  } catch(error){if(current())body.textContent=error.message||'进度暂不可用，请查看秘书对话。';}
++ }
++ button?.addEventListener('click',()=>void open());return {open,close};
++}
+diff --git a/public/mishu-roster.js b/public/mishu-roster.js
+index 11e1845..b1317ff 100644
+--- a/public/mishu-roster.js
++++ b/public/mishu-roster.js
+@@ -97,7 +97,15 @@ export function initMishuRoster({overlay, dialogs, request, onRead, onSaved, onE
+         return;
+       }
+       if (snapshot.sourceConfigured) throw Error('秘书对话暂时不可用，请核对原绑定后重试。');
+-      const candidates = await call({action:'secretaryCandidates'}, signal);
++      let candidates;
++      try { candidates = await call({action:'secretaryCandidates'}, signal); }
++      catch (error) {
++        // Older roster Hosts explicitly reject this action, but support setup
++        // from the current Chat. Other failures must not imply compatibility.
++        if (error.status !== 409 || error.message !== 'Unsupported MISHU operation') throw error;
++        menuStatus.textContent = '此版本请先打开要作为秘书的对话，在输入框中输入 /setup-mishu 完成设置。';
++        return;
++      }
+       if (signal.aborted) return;
+       if (!Array.isArray(candidates)) throw Error('无法读取秘书候选。');
+       menuStatus.textContent = '谁来做你的 MISHU？确认关注名单后才会生效。';
+diff --git a/src/host/mishu-assignment.ts b/src/host/mishu-assignment.ts
+index 47a4796..e449d68 100644
+--- a/src/host/mishu-assignment.ts
++++ b/src/host/mishu-assignment.ts
+@@ -101,6 +101,18 @@ export class MishuAssignments {
+       .get(id) as unknown as Receipt | undefined;
+   }
+ 
++  /** A bounded projection of durable receipts; never creates or recovers work. */
++  activity(state:Selection) {
++    const db = this.store.assignmentStorage();
++    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='assignments'").get() || !state.source) return [];
++    const rows = db.prepare(`SELECT id,targetId,targetBinding,membershipEpoch,work,state,createdAt,engine,nativeRunId
++      FROM assignments WHERE sourceId=? AND sourceBinding=? AND liveRevision=?
++        AND json_array(targetId,targetBinding,membershipEpoch) IN (SELECT value FROM json_each(?))
++      ORDER BY rowid DESC LIMIT 50`)
++      .all(state.source.id,state.source.binding,state.revision,JSON.stringify(state.targets.map(target => JSON.stringify([target.id,target.binding,target.epoch]))));
++    return rows.map(({id,targetId,work,state,createdAt,engine,nativeRunId}) => ({id,targetId,work:String(work).slice(0,200),state,createdAt,engine,nativeRunId,result:'unknown'}));
++  }
++
+   admittedPlan(targetId:string, id:string) {
+     const row = this.get(id);
+     if (row?.targetId === targetId && row.state === 'delivering')
+diff --git a/src/host/mishu-roster.ts b/src/host/mishu-roster.ts
+index dddd31f..93a9145 100644
+--- a/src/host/mishu-roster.ts
++++ b/src/host/mishu-roster.ts
+@@ -15,6 +15,9 @@ import {TaskMemory, type MemoryCore} from './mishu-task-memory.js';
+ import {activeWatch, existingObjective, setWatch} from './mishu-watch-conditions.js';
+ import type {HostSession} from './session.js';
+ import {existsSync} from 'node:fs';
++import {lstat, readdir} from 'node:fs/promises';
++import {isAbsolute, resolve} from 'node:path';
++import {treeDigest} from './restore-files.js';
+ import {createRequire} from 'node:module';
+ import {dirname, join} from 'node:path';
+ import type {AgentSessionFactory} from './agent-adapter.js';
+@@ -84,6 +87,27 @@ export function loadMishu(enabled: boolean, emergency: boolean): MishuInstallati
+   return loadMishuPackage(manifest,'0.5.0-r1.1');
+ }
+ 
++/** Installer-owned startup pin. Never accept this descriptor from a client. */
++export async function loadTrustedMishu(enabled:boolean, emergency:boolean,
++  pin:{root:string;version:string;digest:string}):Promise<MishuInstallation> {
++  if (!enabled) return {reason:'disabled'};
++  if (emergency) return {reason:'emergency'};
++  if (!isAbsolute(pin.root) || resolve(pin.root)!==pin.root || !pin.version || !/^[a-f0-9]{64}$/.test(pin.digest))
++    return {reason:'incompatible'};
++  try {
++    const check = async (path:string):Promise<void> => {
++      const info=await lstat(path);
++      if (info.isSymbolicLink() || (!info.isFile() && !info.isDirectory())) throw Error('unsafe package');
++      if (info.isDirectory()) for(const name of await readdir(path)) await check(join(path,name));
++    };
++    await check(pin.root);
++    if (await treeDigest(pin.root)!==pin.digest) return {reason:'incompatible'};
++    const candidate=loadMishuPackage(join(pin.root,'package.json'),pin.version);
++    if (!candidate.plugin || await treeDigest(pin.root)!==pin.digest) return {reason:'incompatible'};
++    return candidate;
++  } catch {return {reason:'incompatible'};}
++}
++
+ /** Only the private release owner may supply another qualified root. */
+ export function loadMishuPackage(manifest:string,version:string):MishuInstallation {
+   const require=createRequire(import.meta.url);
+@@ -253,6 +277,44 @@ export class MishuRoster {
+     return task && active(task) && binding(task) === member.binding ? task : undefined;
+   }
+ 
++  async activity(input:Record<string,unknown>) {
++    if (input.version!==1 || typeof input.id!=='string' || Object.keys(input).some(k=>!['action','version','id'].includes(k))) throw Error('Invalid activity request');
++    const state=this.store.read();
++    if (!this.enabled() || !state.source || await this.secretaryId(state)!==input.id) throw Error('Activity unavailable');
++    const [targets,directory] = await Promise.all([Promise.all(state.targets.map(async target => await this.current(target) ? target : undefined)),this.directory('match-title')]);
++    if (await this.secretaryId(state)!==input.id) throw Error('Activity authority changed');
++    const latest=this.store.read();
++    if (!this.enabled() || latest.revision!==state.revision || latest.source?.id!==state.source.id || latest.source?.binding!==state.source.binding || latest.source?.epoch!==state.source.epoch) throw Error('Activity authority changed');
++    const inventory=this.workspaces.storageInventory();
++    const valid={...state,targets:targets.filter((target): target is Member => !!target && !inventory.blocked(target.id) && inventory.tasks.some(task=>task.id===target.id && active(task) && binding(task)===target.binding))};
++    if (inventory.blocked(state.source.id) || !inventory.tasks.some(task=>task.id===state.source!.id && active(task) && binding(task)===state.source!.binding) || !inventory.current()) throw Error('Activity binding changed');
++    return {version:1,items:this.assignments.activity(valid).map(item=>({...item,targetTitle:directory.find(row=>row.id===item.targetId && valid.targets.some(target=>target.id===row.id && target.binding===row.binding))?.title.slice(0,120) ?? '未命名对话'}))};
++  }
++
++  async activityEvidence(input:Record<string,unknown>) {
++    if (input.version!==1 || typeof input.id!=='string' || typeof input.assignmentId!=='string' || Object.keys(input).some(k=>!['action','version','id','assignmentId'].includes(k))) throw Error('Invalid evidence request');
++    const state=this.store.read();
++    if (!this.enabled() || !state.source || await this.secretaryId(state)!==input.id) throw Error('Evidence unavailable');
++    const item=this.assignments.activity(state).find(row=>row.id===input.assignmentId);
++    const member=state.targets.find(target=>target.id===item?.targetId);
++    if (!item || !member || item.engine!=='pi') throw Error('Evidence unavailable');
++    const task=await this.current(member);
++    if (!task) throw Error('Evidence unavailable');
++    const evidence=await this.factory.readRunEvidence?.(member.id,String(item.id));
++    if (await this.secretaryId(state)!==input.id || !await this.current(member)) throw Error('Evidence authority changed');
++    const latest=this.store.read();
++    if (!this.enabled() || latest.revision!==state.revision || latest.source?.id!==state.source.id || latest.source?.binding!==state.source.binding || latest.source?.epoch!==state.source.epoch || !latest.targets.some(target=>target.id===member.id && target.binding===member.binding && target.epoch===member.epoch)) throw Error('Evidence authority changed');
++    const inventory=this.workspaces.storageInventory();
++    if (inventory.blocked(state.source.id) || inventory.blocked(member.id) || !inventory.tasks.some(row=>row.id===state.source!.id && active(row) && binding(row)===state.source!.binding) || !inventory.tasks.some(row=>row.id===member.id && active(row) && binding(row)===member.binding) || !inventory.current()) throw Error('Evidence binding changed');
++    const evidenceBinding='pi:'+(task.nativeBinding?.id ?? member.id)+':';
++    if (!evidence?.supported || evidence.freshness!=='current' || evidence.runId!==item.id || !evidence.binding?.startsWith(evidenceBinding)) return {version:1,state:'unknown',entries:[]};
++    const seen=new Set<string>();
++    const entries=(evidence.entries??[]).filter(entry=>{
++      const key=JSON.stringify([entry.id,entry.revision]);if(seen.has(key))return false;seen.add(key);return true;
++    }).slice(-20).map(entry=>({id:entry.id,revision:entry.revision,text:entry.text.slice(0,2000),truncated:!!entry.truncated||entry.text.length>2000}));
++    return {version:1,state:evidence.state,entries};
++  }
++
+   async secretaryId(state = this.store.read()) {
+     const task = await this.current(state.source);
+     if (state.source?.engine === 'codex') return state.source.roleId && state.source.nativeId && this.factory.restrictedChat ? task?.id : undefined;
+diff --git a/src/host/server.ts b/src/host/server.ts
+index 195983b..c3d3b62 100644
+--- a/src/host/server.ts
++++ b/src/host/server.ts
+@@ -152,6 +152,8 @@ export interface HostServerOptions {
+   /** Existing saved coordination scopes; recovery starts only after runtime HTTP listens. */
+   savedMishuScopes?: () => AsyncIterable<string | undefined>;
+   mishuEnabled?: boolean;
++  /** Startup-only installer-verified package; not client configurable. */
++  mishuInitial?: MishuInstallation;
+   /** Explicit compatibility for embedders of the original coordinator only. */
+   mishuLegacy?: boolean;
+   sharedSkillOwner?: string;
+@@ -357,8 +359,10 @@ export class HostServer {
+     this.syncV2Enabled=options.syncProtocolV2??process.env.PI_COFFEE_SYNC_V2!=="off";
+     const requested = options.mishuEnabled === true;
+     this.legacyEnabled = requested && options.mishuLegacy === true && Boolean(this.mishuExtension());
+-    const installed=loadMishu(requested && !options.mishuLegacy, options.runtimeStatus?.().mode === 'emergency');
+-    if(installed.plugin){
++    const enabled=requested && !options.mishuLegacy, emergency=options.runtimeStatus?.().mode === 'emergency';
++    const installed:MishuInstallation=!enabled ? {reason:'disabled'} : emergency ? {reason:'emergency'} :
++      options.mishuInitial ?? loadMishu(true,false);
++    if(installed.plugin && !options.mishuInitial){
+       this.coreSlot=new MishuCoreSlot(installed.plugin);
+       this.installation={plugin:this.coreSlot.plugin};
+     }else this.installation=installed;
+@@ -883,6 +887,8 @@ export class HostServer {
+           if(this.rejectMaintenance(res))return;
+           if(input.action==='capabilities')json(res,200,{schemaVersion:1,enabled:true,secretaryId:await slot.roster.secretaryId()});
+           else if(input.action==='openRoster')json(res,200,await slot.roster.openRoster(input.operationId,input.fromId));
++          else if(input.action==='activity')json(res,200,await slot.roster.activity(input));
++          else if(input.action==='activityEvidence')json(res,200,await slot.roster.activityEvidence(input));
+           else if(input.action==='secretaryCandidates')json(res,200,await slot.roster.secretaryCandidates());
+           else if(input.action==='memoryChoice')json(res,200,await slot.roster.memoryChoice(input));
+           else if(typeof input.action==='string'&&input.action.startsWith('wechat'))json(res,200,await slot.roster.wechat.handle(input));
+@@ -1106,6 +1112,7 @@ export class HostServer {
+           desktop: desktopDirectory(this.options.desktopProvider),
+           runtime: this.options.runtimeStatus?.(), independentReadiness: req.url === '/api/engines/directory' || undefined, engines, chatEngines: directory?.filter(row=>row.chat).map(row=>row.id)??CHAT_ENGINES, mishuEnabled: this.mishuEnabled && Boolean(slot.mishu || slot.roster),
+           mishuRosterVersion:this.mishuEnabled && slot.roster ? 1 : undefined,
++          mishuActivityVersion:this.mishuEnabled && slot.roster ? 1 : undefined,
+           mishuSecretaryId:this.mishuEnabled ? await slot.roster?.secretaryId().catch(()=>undefined) : undefined,
+           mishuRoster:this.mishuEnabled ? await slot.roster?.summary().catch(()=>undefined) : undefined,
+           contextResetEngines: factory.contextResetEngines?.() ?? (factory.prepareContextReset ? ['pi'] : []),
+diff --git a/src/main.ts b/src/main.ts
+index 9c68bb8..6a92952 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -1,3 +1,4 @@
++import {loadTrustedMishu} from './host/mishu-roster.js';
+ import {rollbackOptions} from './web/release-rollback.js';
+ import type {WebBusinessController} from './web/business-controller.js';
+ import type {HostBusinessController} from './host/business-controller.js';
+@@ -379,7 +380,12 @@ export async function run(selectedRole: Role, rolling?: RollingServices, indepen
+   };
+   const defaultScope=wantHost ? await createScope(workdir,sessionRoot) : undefined;
+   const scopeForUser = (user:string):Promise<UserScope> => createScope(resolve(workdir,user),sessionRoot ? join(sessionRoot,user) : undefined,user);
++  const mishuPinValues=[process.env.PI_COFFEE_MISHU_ROOT,process.env.PI_COFFEE_MISHU_VERSION,process.env.PI_COFFEE_MISHU_DIGEST];
++  const mishuInitial=wantHost && mishuPinValues.some(value=>value!==undefined)
++    ? await loadTrustedMishu(process.env.PI_COFFEE_MISHU==='on',piRuntime?.status().mode==='emergency',
++      {root:mishuPinValues[0]??'',version:mishuPinValues[1]??'',digest:mishuPinValues[2]??''}) : undefined;
+   host = !wantHost ? undefined : new HostServer({
++    ...(mishuInitial ? {mishuInitial} : {}),
+     maintenanceRoots:{workdir,projectRoot,sessionRoot,managedParent:managedConfig?.sourceParent,
+       runnerRoot:join(homedir(),'.local/share/pi-coffee/runners'),
+       desktopRoots:[join(sessionRoot??join(homedir(),'.local/share/pi-coffee'),'desktop-runner'),
+diff --git a/test/fixtures/mishu-pi.ts b/test/fixtures/mishu-pi.ts
+index 18c1a48..0f4f79e 100644
+--- a/test/fixtures/mishu-pi.ts
++++ b/test/fixtures/mishu-pi.ts
+@@ -8,6 +8,7 @@ import {NativeAgentFactory} from '../../src/host/native/factory.js';
+ import {RpcPiSessionFactory} from '../../src/host/pi-adapter.js';
+ import {resolveHostPiExtensions} from '../../src/host/pi-extensions.js';
+ import {HostServer} from '../../src/host/server.js';
++import {loadTrustedMishu} from '../../src/host/mishu-roster.js';
+ import {Workspaces} from '../../src/host/workspaces.js';
+ 
+ // Respond only to the current turn's projected style, never to previous
+@@ -25,6 +26,7 @@ type Reply = string | {tool:string;args:object} | {status:number;error:string} |
+ export async function setupRosterPi(root: string, user?: string, respond?: (request: any) => Reply | Promise<Reply>, codexHome?: string, initialReply = '已通过 17 项检查，等待验收。',
+   goalWork?: (store:Workspaces)=>Promise<import('../../src/host/workspaces.js').Conversation>, targetTitle = '海港') {
+   const trace: string[] = [], requests: any[] = [], reads: string[] = [], starts: string[] = [];
++  const deliveries:{id:string;method:'prompt'|'followUp';runId?:string}[]=[];
+   const provider = createServer(async (req, res) => {
+     let raw = '';
+     for await (const part of req) raw += part;
+@@ -98,15 +100,26 @@ export async function setupRosterPi(root: string, user?: string, respond?: (requ
+     const run = factory.readRunEvidence.bind(factory);
+     factory.readRunEvidence = async (id, runId) => {trace.push('work:' + id); return run(id, runId);};
+     factory.readHistory = async id => {trace.push('history:' + id); reads.push(id); return read(id);};
+-    factory.create = async options => {trace.push('start:' + options.sessionId); starts.push(options.sessionId); return create(options);};
++    factory.create = async options => {
++      trace.push('start:' + options.sessionId); starts.push(options.sessionId);
++      const session=await create(options), prompt=session.prompt.bind(session), followUp=session.followUp.bind(session);
++      session.prompt=async (text,images,correlation)=>{deliveries.push({id:options.sessionId,method:'prompt',runId:correlation?.runId});return prompt(text,images,correlation);};
++      session.followUp=async (text,images)=>{deliveries.push({id:options.sessionId,method:'followUp'});return followUp(text,images);};
++      return session;
++    };
+     const runtime:{mode:'normal'|'emergency'} = {mode:'normal'};
++    const pinRoot=process.env.MISHU_FIXTURE_ROOT, pinDigest=process.env.MISHU_FIXTURE_DIGEST;
++    if (!!pinRoot !== !!pinDigest) throw Error('Both isolated package root and digest are required');
++    const mishuInitial=pinRoot && pinDigest ? await loadTrustedMishu(true,false,{root:pinRoot,version:'0.5.0-r2.0.0',digest:pinDigest}) : undefined;
++    if (mishuInitial && !mishuInitial.plugin) throw Error('Isolated package pin rejected');
+     host = new HostServer({port: 0, token: 'fixture', workspaces, factory, mishuEnabled: true, runtimeStatus:()=>runtime,
++      ...(mishuInitial ? {mishuInitial} : {}),
+       ...(user ? {requireUser: true, scopeForUser: (name: string) => {
+         if (name !== user) throw Error('Unknown test account');
+         return {workspaces, factory};
+       }} : {}),
+     });
+     await host.start();
+-    return {host, workspaces, requests, close, targetId: target.id, otherId: other.id, reads, starts, trace, runtime};
++    return {host, workspaces, requests, close, targetId: target.id, otherId: other.id, reads, starts, deliveries, trace, runtime};
+   } catch (error) {await close(); throw error;}
+ }
+diff --git a/test/mishu-activity-browser.test.ts b/test/mishu-activity-browser.test.ts
+new file mode 100644
+index 0000000..a4828dc
+--- /dev/null
++++ b/test/mishu-activity-browser.test.ts
+@@ -0,0 +1,12 @@
++import {readFile} from 'node:fs/promises';
++import {chromium} from 'playwright';
++import {it,expect} from 'vitest';
++it.runIf(process.env.PI_COFFEE_MISHU_BROWSER==='1')('opens a receipt and reads its correlated evidence in a browser',async()=>{
++ const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH});
++ try {const page=await browser.newPage();await page.setContent('<button id="open">进度</button>');
++ const module=await readFile('public/mishu-activity.js','utf8');
++ await page.addScriptTag({type:'module',content:module+`\nwindow.ui=initMishuActivity({button:document.querySelector('#open'),context:()=>({id:'s',user:'u',epoch:1}),toast:()=>{},request:async input=>input.action==='activity'?{items:[{id:'a',targetId:'t',targetTitle:'合成项目',engine:'pi',work:'仅查看清单',state:'queued',createdAt:'2026-10-21',nativeRunId:null}]}:{state:'reply-available',entries:[{id:'e',revision:'1',text:'合成原生记录'}]}});`});
++ await page.getByRole('button',{name:'进度'}).click();await expect.poll(()=>page.locator('dialog').isVisible()).toBe(true);
++ expect(await page.locator('h3').innerText()).toContain('合成项目');await page.getByText('查看来源和记录').click();await page.getByRole('button',{name:'读取原生运行证据'}).click();await page.getByText('查看回信').click();await expect.poll(()=>page.locator('dialog').innerText()).toContain('合成原生记录');
++ }finally{await browser.close();}
++},30000);
+diff --git a/test/mishu-activity-web.test.ts b/test/mishu-activity-web.test.ts
+new file mode 100644
+index 0000000..69ae82a
+--- /dev/null
++++ b/test/mishu-activity-web.test.ts
+@@ -0,0 +1,50 @@
++// @vitest-environment jsdom
++import {it,expect,vi} from 'vitest';
++import {initMishuActivity} from '../public/mishu-activity.js';
++it('shows only returned receipts, keeps unknown outcomes and does not request on expansion', async()=>{
++ HTMLDialogElement.prototype.showModal = function(){this.setAttribute('open','');};
++ document.body.innerHTML='<button id="open">进度</button>';
++ const request=vi.fn(async()=>({items:[{id:'a',work:'仅核对清单',targetId:'target',engine:'pi',state:'queued',createdAt:'2026-10-21T00:00:00Z',result:'unknown',nativeRunId:null}]}));
++ const ui=initMishuActivity({button:document.querySelector('#open'),context:()=>({id:'secretary',user:'owner',epoch:1}),request,toast:vi.fn()});
++ await ui.open();expect(document.body.textContent).toContain('仅核对清单');expect(document.body.textContent).toContain('结果未知');
++ const details=document.querySelector('details')!;details.open=true;expect(request).toHaveBeenCalledTimes(1);ui.close();
++});
++it('discards a response after the current secretary changes',async()=>{
++ HTMLDialogElement.prototype.showModal = function(){this.setAttribute('open','');};
++ let source:any={id:'secretary',user:'owner',epoch:1},resolve!:(v:any)=>void;
++ const ui=initMishuActivity({context:()=>source,request:()=>new Promise(r=>resolve=r),toast:vi.fn()});
++ const pending=ui.open();source={...source,epoch:2};resolve({items:[{work:'private old'}]});await pending;
++ expect(document.body.textContent).not.toContain('private old');ui.close();
++});
++it('reads correlated evidence only on request and keeps an older response from closing a newer panel',async()=>{
++ HTMLDialogElement.prototype.showModal = function(){this.setAttribute('open','');};
++ let release!:(v:any)=>void;let calls=0;
++ const request=vi.fn((input:any)=>{if(input.action==='activityEvidence')return Promise.resolve({state:'reply-available',entries:[{id:'e',revision:'1',text:'原生记录'}]});if(++calls===1)return new Promise(r=>release=r);return Promise.resolve({items:[{id:'a',work:'受限内容',targetId:'x',engine:'pi',state:'running',nativeRunId:'run',createdAt:'2026-10-21'}]});});
++ const ui=initMishuActivity({context:()=>({id:'s',user:'u',epoch:1}),request,toast:vi.fn()});
++ const old=ui.open();await ui.open();release({items:[]});await old;
++ expect(document.querySelector('dialog')).not.toBeNull();expect(document.querySelector('h3')?.textContent).not.toContain('受限内容');expect(document.body.textContent).toContain('原生运行中');
++ const read=[...document.querySelectorAll('button')].find(b=>b.textContent==='读取原生运行证据')!;read.click();await vi.waitFor(()=>expect(document.body.textContent).toContain('原生记录'));expect(request).toHaveBeenCalledTimes(3);ui.close();
++});
++it('keeps older receipt details folded until requested',async()=>{
++ HTMLDialogElement.prototype.showModal = function(){this.setAttribute('open','');};
++ const items=Array.from({length:4},(_,i)=>({id:String(i),targetId:String(i),targetTitle:'项目 '+i,work:'记录 '+i,engine:'pi',state:'queued',createdAt:'2026-10-21'}));
++ const ui=initMishuActivity({context:()=>({id:'s',user:'u',epoch:1}),request:async()=>({items}),toast:vi.fn()});await ui.open();
++ const details=[...document.querySelectorAll('article > details')];expect(details).toHaveLength(4);expect(details[3].open).toBe(false);expect(details[3].querySelector('summary')?.textContent).toBe('展开较早记录');ui.close();
++});
++it('presents a receipt and updates its status when a correlated reply is read',async()=>{
++ HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','');};
++ document.body.innerHTML='';
++ const ui=initMishuActivity({context:()=>({id:'s',user:'u',epoch:1}),toast:vi.fn(),request:async(input:any)=>input.action==='activity'
++  ? {items:[{id:'a',targetId:'secret-target-id',targetTitle:'海港',engine:'pi',work:'审查提交 1234abc；不跑测试',state:'uncertain',createdAt:'2026-10-21T00:00:00Z'}]}
++  : {state:'reply-available',entries:[{id:'long-entry-id',revision:'long-revision',text:'合成审查报告'}]}});
++ await ui.open();expect(document.body.textContent).toContain('审查提交 1234abc');
++ expect(document.querySelector('dialog')?.classList.contains('mishu-activity-dialog')).toBe(true);
++ const outer=document.querySelector('article > details')!;outer.open=true;
++ const read=[...document.querySelectorAll('button')].find(b=>b.textContent==='读取原生运行证据')!;read.click();
++ await vi.waitFor(()=>expect(document.body.textContent).toContain('已有回信'));
++ expect(document.querySelector('article .mishu-activity-status')?.textContent).toContain('已有回信');
++ expect(document.querySelector('article .mishu-activity-status')?.textContent).not.toContain('状态待核实');
++ const technical=[...document.querySelectorAll('summary')].find(s=>s.textContent==='技术详情')!;
++ expect(technical.parentElement?.hasAttribute('open')).toBe(false);
++ expect(document.body.textContent).toContain('业务结果仍需核实');ui.close();
++});
+diff --git a/test/mishu-assignment-http.test.ts b/test/mishu-assignment-http.test.ts
+index c1bc07a..b7004e0 100644
+--- a/test/mishu-assignment-http.test.ts
++++ b/test/mishu-assignment-http.test.ts
+@@ -1,5 +1,6 @@
+ import {cleanRosterTemp} from './fixtures/mishu-windows.js';
+ import {once} from 'node:events';
++import {DatabaseSync} from 'node:sqlite';
+ import {mkdtemp} from 'node:fs/promises';
+ import {tmpdir} from 'node:os';
+ import {join} from 'node:path';
+@@ -88,7 +89,7 @@ async function controlled(root: string, engine: 'pi' | 'codex' = 'pi', markers =
+     delete: async () => false,
+     supportsDispatchCorrelation: async () => engine === 'pi',
+     readRunEvidence: async (id, runId) => runId && markers.has(runId)
+-      ? {supported:true, freshness:'current', runId, state:'reply-available', binding:'pi:' + id + ':fixture'}
++      ? {supported:true, freshness:'current', runId, state:'reply-available', binding:'pi:' + id + ':fixture', entries:[{id:'native-message',revision:'r1',text:'核对清单已记录'},{id:'native-message',revision:'r1',text:'核对清单已记录'}]}
+       : {supported:true, freshness:'unknown', state:'uncertain'},
+     create: async ({sessionId}) => {
+       starts.push(sessionId);
+@@ -427,3 +428,171 @@ it('audits the exact Pi marker passively on reconnect and never retries an uncer
+     expect(app.received).toEqual([expect.stringContaining('丢失回执，无标记')]);
+   } finally {await app.close(); await cleanRosterTemp(root);}
+ }, 30000);
++
++// A native settled frame is sent before Host task metadata has necessarily
++// finished committing. Wait for the exact writes emitted by this fixture.
++function settledWrites(app: Awaited<ReturnType<typeof controlled>>) {
++  const writes = new Map<string, Promise<void>>();
++  const record = app.workspaces.recordRunStatus.bind(app.workspaces);
++  const spy = vi.spyOn(app.workspaces, 'recordRunStatus').mockImplementation((id, status) => {
++    const result = record(id, status);
++    if (status === 'settled') writes.set(id, result);
++    return result;
++  });
++  return async () => {
++    expect(writes.has(app.secretaryId)).toBe(true);
++    expect(writes.has('selected')).toBe(true);
++    await Promise.all([...writes.values()]);
++    const statuses=await app.workspaces.runStatuses();
++    expect(statuses.get(app.secretaryId)?.runStatus).toBe('settled');
++    expect(statuses.get('selected')?.runStatus).toBe('settled');
++    spy.mockRestore();
++  };
++}
++
++it('exposes only current authorized assignment receipts without launching work and removes them after revocation', async () => {
++  const root = await mkdtemp(join(tmpdir(), 'coffee-roster-'));
++  const markers = new Set<string>();
++  const app = await controlled(root,'pi',markers);
++  try {
++    const waitForWrites=settledWrites(app);
++    await app.ask('派工给selected：仅核对这份清单', 'activity-one');
++    expect(app.received).toHaveLength(1);
++    await waitForWrites();
++    const before = app.starts.length;
++    const denied = await fetch('http://127.0.0.1:' + app.host.address().port + '/api/mishu', {
++      method:'POST', headers:{authorization:'Bearer fixture','content-type':'application/json'},
++      body:JSON.stringify({action:'activity',version:1,id:'other'}),
++    });
++    expect(denied.status).toBe(409);
++    const first = await post(app.host, {action:'activity', version:1, id:app.secretaryId});
++    expect(first.items).toHaveLength(1);
++    expect(first.items[0]).toMatchObject({work:'仅核对这份清单', targetId:'selected', result:'unknown'});
++    expect(first.items[0].createdAt).toBeTruthy();
++    markers.add(first.items[0].id);
++    const evidence = await post(app.host, {action:'activityEvidence',version:1,id:app.secretaryId,assignmentId:first.items[0].id});
++    expect(evidence).toMatchObject({state:'reply-available',entries:[{id:'native-message',revision:'r1',text:'核对清单已记录'}]});
++    const replay = await post(app.host, {action:'activity', version:1, id:app.secretaryId});
++    expect(replay).toEqual(first);
++    expect(app.starts).toHaveLength(before);
++    const originalLookup=app.workspaces.lookup.bind(app.workspaces);
++    let count=0, release!:()=>void, entered!:()=>void;
++    const waiting=new Promise<void>(resolve=>{release=resolve;}), reached=new Promise<void>(resolve=>{entered=resolve;});
++    const spy=vi.spyOn(app.workspaces,'lookup').mockImplementation(async id=>{
++      if(id===app.secretaryId && ++count===2){entered();await waiting;}
++      return originalLookup(id);
++    });
++    const inFlight=fetch('http://127.0.0.1:' + app.host.address().port + '/api/mishu', {
++      method:'POST', headers:{authorization:'Bearer fixture','content-type':'application/json'},
++      body:JSON.stringify({action:'activityEvidence',version:1,id:app.secretaryId,assignmentId:first.items[0].id}),
++    });
++    await reached;
++    await select(app.host, []);
++    release();
++    expect((await inFlight).status).toBe(409);
++    spy.mockRestore();
++    const revoked = await fetch('http://127.0.0.1:' + app.host.address().port + '/api/mishu', {
++      method:'POST', headers:{authorization:'Bearer fixture','content-type':'application/json'},
++      body:JSON.stringify({action:'activityEvidence',version:1,id:app.secretaryId,assignmentId:first.items[0].id}),
++    });
++    expect(revoked.status).toBe(409);
++    expect((await post(app.host, {action:'activity', version:1, id:app.secretaryId})).items).toEqual([]);
++    await select(app.host, ['selected']);
++    expect((await post(app.host, {action:'activity', version:1, id:app.secretaryId})).items).toEqual([]);
++  } finally {await app.close(); await cleanRosterTemp(root);}
++}, 35000);
++it('does not let newer invalid memberships hide an authorized activity receipt', async () => {
++  const root = await mkdtemp(join(tmpdir(), 'coffee-roster-'));
++  const app = await controlled(root);
++  try {
++    const waitForWrites=settledWrites(app);
++    await app.ask('派工给selected：仅核对这份清单', 'activity-one');
++    expect(app.received).toHaveLength(1);
++    await waitForWrites();
++    const before = await post(app.host, {action:'activity', version:1, id:app.secretaryId});
++    expect(before.items).toHaveLength(1);
++    const db = new DatabaseSync(join(root, 'projects', '.coffee', 'mishu', 'r1', 'roster.sqlite'));
++    try {
++      const insert = db.prepare(`INSERT INTO assignments
++        (id,sourceId,sourceBinding,requestId,original,targetId,targetBinding,revision,liveRevision,membershipEpoch,work,state,createdAt,engine)
++        SELECT ?,sourceId,sourceBinding,?,original,targetId,CASE WHEN ?%2=0 THEN targetBinding ELSE 'invalid-binding' END,
++          revision,liveRevision,CASE WHEN ?%2=0 THEN membershipEpoch+1 ELSE membershipEpoch END,
++          'invalid',state,createdAt,engine FROM assignments WHERE id=?`);
++      for (let i=0;i<50;i++) insert.run('invalid-'+i,'invalid-request-'+i,i,i,before.items[0].id);
++    } finally {db.close();}
++    const after = await post(app.host, {action:'activity', version:1, id:app.secretaryId});
++    expect(after.items).toEqual(before.items);
++  } finally {await app.close(); await cleanRosterTemp(root);}
++}, 35000);
++it('exposes an unconfirmed Pi lifecycle separately from the native receipt', async () => {
++  const root = await mkdtemp(join(tmpdir(), 'coffee-roster-'));
++  const app = await controlled(root);
++  try {
++    const result = await app.ask('派工给selected：保留原生审批');
++    expect(result).toMatchObject({state:'running', nativeConfirmed:false});
++    expect(app.received).toHaveLength(1);
++  } finally {await app.close(); await cleanRosterTemp(root);}
++}, 30000);
++
++it('rejects authorized activity list when membership changes during its final secretary check', async () => {
++  const root=await mkdtemp(join(tmpdir(),'coffee-roster-'));
++  const app=await controlled(root);
++  try {
++    await app.ask('派工给selected：仅核对这份清单','activity-list-race');
++    const original=app.workspaces.lookup.bind(app.workspaces);let count=0,release!:()=>void,entered!:()=>void;
++    const waiting=new Promise<void>(resolve=>{release=resolve;}),reached=new Promise<void>(resolve=>{entered=resolve;});
++    const spy=vi.spyOn(app.workspaces,'lookup').mockImplementation(async id=>{if(id===app.secretaryId && ++count===2){entered();await waiting;}return original(id);});
++    const pending=fetch('http://127.0.0.1:'+app.host.address().port+'/api/mishu',{method:'POST',headers:{authorization:'Bearer fixture','content-type':'application/json'},body:JSON.stringify({action:'activity',version:1,id:app.secretaryId})});
++    await reached;await select(app.host,[]);release();expect((await pending).status).toBe(409);spy.mockRestore();
++  } finally {await app.close();await cleanRosterTemp(root);}
++},35000);
++
++it('excludes a rebound target from an authorized activity list even during the final check', async () => {
++ const root=await mkdtemp(join(tmpdir(),'coffee-roster-'));const app=await controlled(root,'codex');
++ try {
++  await app.ask('派工给selected：仅核对这份清单','activity-rebind');
++  const original=app.workspaces.lookup.bind(app.workspaces);let count=0,release!:()=>void,entered!:()=>void;
++  const waiting=new Promise<void>(resolve=>{release=resolve;}),reached=new Promise<void>(resolve=>{entered=resolve;});
++  const spy=vi.spyOn(app.workspaces,'lookup').mockImplementation(async id=>{if(id===app.secretaryId && ++count===2){entered();await waiting;}return original(id);});
++  const pending=fetch('http://127.0.0.1:'+app.host.address().port+'/api/mishu',{method:'POST',headers:{authorization:'Bearer fixture','content-type':'application/json'},body:JSON.stringify({action:'activity',version:1,id:app.secretaryId})});
++  await reached;await app.workspaces.rebindCodexThread('selected','thread-1','thread-2');release();const response=await pending;
++  if(response.status===200)expect((await response.json()).items).toEqual([]);else expect(response.status).toBe(409);spy.mockRestore();
++ } finally {await app.close();await cleanRosterTemp(root);}
++},35000);
++
++it('keeps the receipt hidden during a metadata write and visible after it commits', async () => {
++  const root = await mkdtemp(join(tmpdir(), 'coffee-roster-'));
++  const app = await controlled(root);
++  let release!:()=>void, reached!:()=>void;
++  const gate=new Promise<void>(resolve=>{release=resolve;});
++  const entered=new Promise<void>(resolve=>{reached=resolve;});
++  try {
++    const waitForWrites=settledWrites(app);
++    await app.ask('派工给selected：仅核对这份清单','activity-one');
++    expect(app.received).toHaveLength(1);
++    await waitForWrites();
++    const initial = await post(app.host,{action:'activity',version:1,id:app.secretaryId});
++    expect(initial.items).toHaveLength(1);
++    const workspaces=app.workspaces as any;
++    const save=workspaces.save.bind(workspaces);
++    const spy=vi.spyOn(workspaces,'save').mockImplementation(async()=>{reached(); await gate; return save();});
++    const write=app.workspaces.recordRunStatus('selected','settled');
++    await entered;
++    const blocked=await post(app.host,{action:'activity',version:1,id:app.secretaryId});
++    expect(blocked.items).toEqual([]);
++    release(); await write; spy.mockRestore();
++    const restored=await post(app.host,{action:'activity',version:1,id:app.secretaryId});
++    expect(restored.items).toEqual(initial.items);
++    let releaseSource!:()=>void, sourceReached!:()=>void;
++    const sourceGate=new Promise<void>(resolve=>{releaseSource=resolve;});
++    const sourceEntered=new Promise<void>(resolve=>{sourceReached=resolve;});
++    const sourceSpy=vi.spyOn(workspaces,'save').mockImplementation(async()=>{sourceReached();await sourceGate;return save();});
++    const sourceWrite=app.workspaces.recordRunStatus(app.secretaryId,'settled');
++    try {
++      await sourceEntered;
++      const denied=await fetch('http://127.0.0.1:'+app.host.address().port+'/api/mishu',{method:'POST',headers:{authorization:'Bearer fixture','content-type':'application/json'},body:JSON.stringify({action:'activity',version:1,id:app.secretaryId})});
++      expect(denied.status).toBe(409);
++    } finally {releaseSource();await sourceWrite;sourceSpy.mockRestore();}
++    expect((await post(app.host,{action:'activity',version:1,id:app.secretaryId})).items).toEqual(initial.items);
++  } finally {release(); await app.close(); await cleanRosterTemp(root);}
++},35000);
+diff --git a/test/mishu-journey-pinned-browser.test.ts b/test/mishu-journey-pinned-browser.test.ts
+new file mode 100644
+index 0000000..f4ba537
+--- /dev/null
++++ b/test/mishu-journey-pinned-browser.test.ts
+@@ -0,0 +1,120 @@
++import {cleanRosterTemp} from './fixtures/mishu-windows.js';
++import {mkdtemp, mkdir} from 'node:fs/promises';
++import {tmpdir} from 'node:os';
++import {join, resolve} from 'node:path';
++import {chromium, type Browser, type Page} from 'playwright';
++import {expect, it} from 'vitest';
++import {WebServer} from '../src/web/server.js';
++import {setupRosterPi} from './fixtures/mishu-pi.js';
++
++async function confirmSecretary(tab:Page, targetId:string) {
++  const dialog=tab.getByRole('dialog',{name:'MISHU 关注的对话'});
++  await dialog.getByRole('checkbox',{name:/海港/}).check();
++  // The new-chat draft can already show the fixture model while the
++  // selector is saving. Wait for the confirmed window's own identity.
++  const receipt=tab.waitForResponse(r=>r.url().endsWith('/api/mishu') &&
++    r.request().postDataJSON().action==='commitRoster');
++  await dialog.getByRole('button',{name:'确定'}).click();
++  const saved=await receipt;
++  expect(saved.status()).toBe(200);
++  const {secretaryId,selectedIds}=await saved.json();
++  expect(selectedIds).toEqual([targetId]);
++  expect(secretaryId).toBeTruthy();
++  await dialog.waitFor({state:'hidden'});
++  return secretaryId as string;
++}
++
++async function sendMessage(tab:Page, secretaryId:string, text:string, queued=false) {
++  await tab.waitForURL(url=>url.pathname==='/conversations/'+secretaryId);
++  await tab.locator('#session-list .session-item.active[data-session-id="'+secretaryId+'"]').waitFor({state:'attached'});
++  await tab.locator('#agent-name').filter({hasText:/^fixture$/}).waitFor();
++  if (!queued) {
++    await tab.locator('#status').filter({hasText:/^已连接$/}).waitFor({state:'attached'});
++    await tab.locator('#hint').waitFor({state:'hidden'});
++  }
++  const prompt=tab.locator('#prompt:enabled');
++  await prompt.waitFor();
++  expect(await prompt.isEditable()).toBe(true);
++  await prompt.fill(text);
++  expect(await prompt.inputValue()).toBe(text);
++  await tab.locator('#send:enabled').waitFor();
++  expect(await prompt.inputValue()).toBe(text);
++  await tab.locator('#send').click();
++  if (queued) await tab.locator('#queue .queue-text').filter({hasText:text}).waitFor();
++}
++
++it.runIf(process.env.PI_COFFEE_MISHU_BROWSER === '1' && !!process.env.MISHU_FIXTURE_ROOT && !!process.env.MISHU_FIXTURE_DIGEST)(
++  'uses a pinned package through Web and native Pi RPC to show the same assignment receipt',
++  async () => {
++    const root = await mkdtemp(join(tmpdir(), 'coffee-roster-'));
++    const evidence = resolve(process.env.EVIDENCE_DIR || '.coffee-verification/mishu-assignment');
++    await mkdir(evidence, {recursive:true});
++    const defaultUser = 'synthetic';
++    const report='合成审查报告：提交 1234abc，仅检查代码；发现一项待核对问题，未运行测试、未上线；下一步请人工复核。';
++    const fixture = await setupRosterPi(root, defaultUser, request => {
++      const latest=JSON.stringify(request.messages.at(-1));
++      if (request.messages.at(-1)?.content?.[0]?.text?.startsWith('「授权执行」') && latest.includes('1234abc')) return report;
++      if (latest.includes(report)) return report;
++      return latest.match(/本轮明确派工的宿主回执如下。只据此答复，没有后续介入权限。\\n([^"\\]+)/u)?.[1];
++    });
++    const web = new WebServer({
++      host:'127.0.0.1', port:0, hostToken:'fixture', publicDir:resolve('public'), defaultUser,
++      hostUrl:'ws://127.0.0.1:' + fixture.host.address().port + '/host',
++    });
++    let browser: Browser | undefined;
++    try {
++      browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH});
++      await web.start();
++      const tab = await browser.newPage({viewport:{width:1360,height:920}});
++      tab.setDefaultTimeout(25000);
++      await tab.goto('http://127.0.0.1:' + web.address().port);
++      await tab.locator('.login-coffee').waitFor({state:'hidden'});
++      await tab.locator('#brand-menu-btn').click();
++      await tab.locator('#mishu-menu-btn').click();
++      await tab.getByRole('dialog',{name:'选择秘书对话'}).getByRole('button',{name:'新建独立对话'}).click();
++      const secretaryId=await confirmSecretary(tab,fixture.targetId);
++      await sendMessage(tab,secretaryId,'让已选的海港审查提交 1234abc；只看代码、不跑测试、不上线，做完告诉我。');
++      await tab.locator('#thread .assistant').last().waitFor();
++      const targetRequests = () => fixture.requests.filter(req => req.messages.at(-1)?.content?.[0]?.text?.startsWith('「授权执行」'));
++      await expect.poll(() => targetRequests().length, {timeout:20000}).toBe(1);
++      expect(JSON.stringify(targetRequests()[0].messages)).toContain('审查提交 1234abc');
++      expect(JSON.stringify(targetRequests()[0].messages)).toContain('不跑测试');
++      expect(JSON.stringify(targetRequests()[0].messages)).toContain('不上线');
++      await tab.screenshot({path:join(evidence, 'assignment-desktop.png')});
++      await tab.locator('#brand-menu-btn').click();
++      await tab.locator('#mishu-activity').click();
++      const activity=tab.getByRole('dialog').filter({hasText:'MISHU 委托进度'});
++      await activity.getByText('查看来源和记录').click();
++      await expect.poll(()=>activity.innerText()).toContain('审查提交 1234abc');
++      await activity.getByRole('button',{name:'读取原生运行证据'}).click();
++      await activity.getByText('查看回信').click();
++      await expect.poll(()=>activity.innerText()).toContain('合成审查报告');
++      await tab.screenshot({path:join(evidence, 'assignment-card-evidence.png')});
++      await tab.setViewportSize({width:390,height:760});
++      const cardBounds=await activity.boundingBox();
++      expect(cardBounds!.width).toBeLessThanOrEqual(390);
++      await tab.screenshot({path:join(evidence, 'assignment-card-mobile.png')});
++      await activity.getByRole('button',{name:'关闭'}).click();
++      await tab.setViewportSize({width:390,height:760});
++      await tab.reload();
++      await sendMessage(tab,secretaryId,'早安');
++      await tab.locator('#thread .assistant').filter({hasText:'没有可核实的工作记录。'}).last().waitFor();
++      const targetStartsBeforeQuery=fixture.starts.filter(id=>id===fixture.targetId).length;
++      const targetDeliveriesBeforeQuery=fixture.deliveries.filter(item=>item.id===fixture.targetId).length;
++      await sendMessage(tab,secretaryId,'海港进展如何了？');
++      await expect.poll(() => JSON.stringify(fixture.requests.at(-1)?.messages), {timeout:20000}).toContain(report);
++      await tab.locator('#thread .assistant').filter({hasText:report}).last().waitFor();
++      await tab.screenshot({path:join(evidence, 'assignment-mobile.png')});
++      expect(targetRequests()).toHaveLength(1);
++      expect(fixture.starts.filter(id=>id===fixture.targetId)).toHaveLength(targetStartsBeforeQuery);
++      expect(fixture.deliveries.filter(item=>item.id===fixture.targetId)).toHaveLength(targetDeliveriesBeforeQuery);
++      expect(targetDeliveriesBeforeQuery).toBe(1);
++      expect(fixture.starts).not.toContain(fixture.otherId);
++    } finally {
++      await browser?.close();
++      await web.close();
++      await fixture.close();
++      await cleanRosterTemp(root);
++    }
++  }, 100000,
++);
+diff --git a/test/mishu-roster-web.test.ts b/test/mishu-roster-web.test.ts
+index 31a207d..458911e 100644
+--- a/test/mishu-roster-web.test.ts
++++ b/test/mishu-roster-web.test.ts
+@@ -19,7 +19,7 @@ afterEach(() => {
+ });
+ 
+ // Boot the shipped Coffee shell. Only browser storage and the HTTP/WS peers are synthetic.
+-async function boot({loseReceipt=false, engine='pi'} = {}) {
++async function boot({loseReceipt=false, engine='pi', candidateError=''} = {}) {
+   const add = EventTarget.prototype.addEventListener;
+   vi.spyOn(EventTarget.prototype, 'addEventListener').mockImplementation(function(this:EventTarget, type, listener, options) {
+     listeners.push(() => this.removeEventListener(type, listener, options));
+@@ -68,7 +68,8 @@ async function boot({loseReceipt=false, engine='pi'} = {}) {
+     if (url === '/api/mishu') {
+       const body = JSON.parse(String(init?.body));
+       requests.push(body);
+-      if (body.action === 'secretaryCandidates') return json([]);
++      if (body.action === 'secretaryCandidates') return candidateError
++        ? new Response(JSON.stringify({error:candidateError}), {status:409}) : json([]);
+       if (body.action === 'openRoster') return json(committed && committed === body.operationId
+         ? {...roster, committedRevision:1} : roster);
+       if (body.action === 'commitRoster') {
+@@ -106,6 +107,25 @@ async function openRoster() {
+     .filter(input => !input.closest('.hidden,[hidden]'));
+ }
+ 
++it('offers the command setup path when an old Host lacks secretary candidates', async () => {
++  const {requests, frames} = await boot({candidateError:'Unsupported MISHU operation'});
++  click('#brand-menu-btn'); click('#mishu-menu-btn'); await tick();
++  const menu = document.querySelector('[aria-labelledby="mishu-secretary-title"]')!;
++  expect(menu.textContent).toContain('/setup-mishu');
++  expect(menu.textContent).not.toContain('新建独立对话');
++  expect(requests).toEqual([{action:'openRoster'}, {action:'secretaryCandidates'}]);
++  expect(frames.filter(frame => ['open','prompt'].includes(frame.type))).toEqual([]);
++});
++
++it('does not mistake another candidate conflict for an old Host', async () => {
++  const {requests} = await boot({candidateError:'MISHU roster unavailable'});
++  click('#brand-menu-btn'); click('#mishu-menu-btn'); await tick();
++  const menu = document.querySelector('[aria-labelledby="mishu-secretary-title"]')!;
++  expect(menu.textContent).toContain('MISHU roster unavailable');
++  expect(menu.textContent).not.toContain('/setup-mishu');
++  expect(requests).toEqual([{action:'openRoster'}, {action:'secretaryCandidates'}]);
++});
++
+ it('opens the ten most recent candidates before selecting a Chat and cancels without creating or waking a conversation', async () => {
+   const {requests, frames} = await boot();
+   const rows = await openRoster();
+diff --git a/test/mishu-trusted-load.test.ts b/test/mishu-trusted-load.test.ts
+new file mode 100644
+index 0000000..7dba132
+--- /dev/null
++++ b/test/mishu-trusted-load.test.ts
+@@ -0,0 +1,60 @@
++import './fixtures/mishu-windows.js';
++import {it,expect} from 'vitest';
++import {mkdtemp,mkdir,writeFile,rm,symlink} from 'node:fs/promises';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++import {treeDigest} from '../src/host/restore-files.js';
++import {HostServer} from '../src/host/server.js';
++import {loadTrustedMishu} from '../src/host/mishu-roster.js';
++
++it('only loads the installer-pinned complete package and fails closed on mismatch', async()=>{
++ const root=await mkdtemp(join(tmpdir(),'trusted-mishu-'));
++ try {
++  await mkdir(join(root,'src')); await mkdir(join(root,'dist'));
++  await writeFile(join(root,'package.json'),JSON.stringify({name:'pi-coffee-mishu',version:'0.5.0-r2.0.0',exports:{'./core':{import:'./dist/core.js'}},pi:{extensions:['./src/coffee.ts']}}));
++  await writeFile(join(root,'src/coffee.ts'),'// entry');
++  await writeFile(join(root,'dist/core.js'),"module.exports=new Proxy({MISHU_HOST_API_VERSION:1},{get:(o,k)=>o[k]??(()=>1)})");
++  const config={root,version:'0.5.0-r2.0.0',digest:await treeDigest(root)};
++  const installation=await loadTrustedMishu(true,false,config);
++  expect(installation).toMatchObject({plugin:{root,version:config.version}});
++  const host=new HostServer({port:0,token:'fixture',factory:{} as any,mishuEnabled:true,mishuInitial:installation} as any);
++  try {
++   await host.start();
++   expect((await (await fetch('http://127.0.0.1:'+host.address().port+'/healthz')).json()).capabilities.mishuEnabled).toBe(true);
++   expect(host.mishuCoreOwner()).toBeUndefined();
++  } finally {await host.close();}
++  expect(await loadTrustedMishu(false,false,config)).toEqual({reason:'disabled'});
++  expect(await loadTrustedMishu(true,true,config)).toEqual({reason:'emergency'});
++  expect(await loadTrustedMishu(true,false,{...config,version:'wrong'})).toEqual({reason:'incompatible'});
++  const rejected=await loadTrustedMishu(true,false,{...config,digest:'0'.repeat(64)});
++  expect(rejected).toEqual({reason:'incompatible'});
++  const invalidHost=new HostServer({port:0,token:'fixture',factory:{} as any,mishuEnabled:true,mishuInitial:rejected});
++  try {
++   await invalidHost.start();
++   expect((await (await fetch('http://127.0.0.1:'+invalidHost.address().port+'/healthz')).json()).capabilities.mishuEnabled).toBe(false);
++  } finally {await invalidHost.close();}
++  const oldHost=new HostServer({port:0,token:'fixture',factory:{} as any,mishuEnabled:true});
++  expect(oldHost.mishuCoreOwner()).toBeDefined();
++  await writeFile(join(root,'src/coffee.ts'),'// tampered');
++  expect(await loadTrustedMishu(true,false,config)).toEqual({reason:'incompatible'});
++  await symlink(join(root,'src/coffee.ts'),join(root,'link'));
++  expect(await loadTrustedMishu(true,false,{...config,digest:await treeDigest(root)})).toEqual({reason:'incompatible'});
++ }finally{await rm(root,{recursive:true,force:true});}
++});
++
++it.skipIf(!process.env.MISHU_FIXTURE_ROOT || !process.env.MISHU_FIXTURE_DIGEST)('starts the installer-pinned packaged release and consumes its review and receipt rules', async()=>{
++ const root=process.env.MISHU_FIXTURE_ROOT, digest=process.env.MISHU_FIXTURE_DIGEST;
++ if (!root || !digest) throw Error('Explicit isolated packaged fixture required');
++ const installed=await loadTrustedMishu(true,false,{root,version:'0.5.0-r2.0.0',digest});
++ expect(installed.plugin).toBeDefined();
++ const core=installed.plugin!.core;
++ expect(core.resolveAssignment([{id:'a',title:'备份'}], '让备份审查提交 1234abc；只看代码、不跑测试、不上线，做完告诉我。'))
++  .toEqual({action:'dispatch',id:'a',work:'审查提交 1234abc；只看代码、不跑测试、不上线',goal:true});
++ expect(core.assignmentNotice({schemaVersion:1,revision:1,id:'a',state:'running',nativeConfirmed:false},1,'a')).toContain('待核实');
++ const host=new HostServer({port:0,token:'fixture',factory:{} as any,mishuEnabled:true,mishuInitial:installed});
++ try {
++  await host.start();
++  expect(host.mishuCoreOwner()).toBeUndefined();
++  expect((await (await fetch('http://127.0.0.1:'+host.address().port+'/healthz')).json()).capabilities.mishuEnabled).toBe(true);
++ } finally {await host.close();}
++});

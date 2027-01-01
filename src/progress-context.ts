@@ -42,9 +42,9 @@ export function assignmentNotice(result: unknown, revision: number, id: string):
     if (result.state === "queued") message = "工作已排队，原对话尚未接收。可说“撤销给任务 ID 的派工”。";
     if (result.state === "cancelled") message = "派工已撤销，未发给原对话。";
     if (result.state === "held") message = "当前派工已暂停，系统不会自动重发，请检查原对话。";
-    if (result.state === "accepted") message = "原对话已接收指令，执行结果还需核实。";
-    if (result.state === "running") message = "原对话已开始这一轮工作。";
-    if (result.state === "settled") message = "原对话这一轮已结束，任务是否达成仍需核实。";
+    if (result.nativeConfirmed === true && result.state === "accepted") message = "原对话已接收指令，执行结果还需核实。";
+    if (result.nativeConfirmed === true && result.state === "running") message = "原对话已开始这一轮工作。";
+    if (result.nativeConfirmed === true && result.state === "settled") message = "原对话这一轮已结束，任务是否达成仍需核实。";
     if (result.state === "refused") message = "本次未派工，请核对已关注的完整任务 ID 和目标状态。";
     if (result.state === "conflict") message = "原对话已有其他目标，未覆盖或派工。请先在原对话核对。";
     if (result.state === "unavailable") message = "原对话不可用或无法确认能力，本次未派工。";

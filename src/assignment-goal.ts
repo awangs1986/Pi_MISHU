@@ -6,6 +6,22 @@ export function dispatchTarget(targets: readonly TargetIdentity[], text: string)
   const request = text.match(/^(?:请)?(派工给|派发给|交给|让|授权)\s*(.+)$/u);
   if (!request) return;
   const [,verb,body] = request;
+  // A narrow natural-language review form still needs a unique complete
+  // recipient and an explicit commit. Preserve the entire work verbatim.
+  if (verb === "让" && !body.includes("执行：") && !body.includes("执行:")) {
+    const forms = body.startsWith("已选的") ? [body, body.slice("已选的".length)] : [body];
+    const candidates: {id:string; work:string}[] = [];
+    for (const natural of forms) for (const {id,title} of targets) {
+      for (const name of id === title ? [id] : [id,title]) {
+        if (!name || !natural.startsWith(name)) continue;
+        const work = natural.slice(name.length).trimStart();
+        if (/^审(?:查|核|阅)?(?:提交|指定提交)\s*[0-9a-f]{7,40}(?=$|[\s，,。；;！!])/iu.test(work))
+          candidates.push({id, work});
+      }
+    }
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1) return;
+  }
   const delimiter = verb === "让" || verb === "授权" ? /^执行\s*[：:]/u : /^[：:]/u;
   let match: {id:string; work:string} | undefined;
   for (const {id,title} of targets) {
@@ -49,7 +65,7 @@ export function withholdsExecution(work: string): boolean {
 // Separate the user's instruction to MISHU from the original work. Only
 // recognize it at a sentence boundary on an already explicit assignment.
 export function assignmentScope(text: string) {
-  const finish = text.match(/(?:^|[，,。；;])\s*(?:做到完成|直至完成|直到完成|完成(?:以|之)?后)\s*(?:再)?(?:通知我|告诉我|向我汇报|给我汇报)[。！!]?$/u);
+  const finish = text.match(/(?:^|[，,。；;])\s*(?:做到完成|直至完成|直到完成|完成(?:以|之)?后|做完)\s*(?:再)?(?:通知我|告诉我|向我汇报|给我汇报)[。！!]?$/u);
   if (!finish) return {work:text};
   const work = text.slice(0,finish.index).trim();
   if (!work || /(?:只做一轮|仅限一轮|不要继续|不得继续|不要持续|禁止持续)/u.test(work)) return;
